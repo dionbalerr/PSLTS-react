@@ -1,4 +1,4 @@
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
 from repositories.sqlalchemy_drivers import DuplicateDriverError
 from schemas.drivers import validate_driver
@@ -54,9 +54,13 @@ def create_driver():
 
     repository = current_app.extensions['driver_repository']
     try:
-        driver = repository.create(payload)
+        if current_app.config.get('AUTH_REQUIRED'):
+            driver = repository.create(payload, g.current_user.id)
+        else:
+            driver = repository.create(payload)
     except (KeyError, DuplicateDriverError):
         return error_response('duplicate_driver_no', 'Driver ID already exists.', status=409)
+
 
     return jsonify(data=driver), 201
 
@@ -83,11 +87,15 @@ def update_driver(driver_id):
 
     repository = current_app.extensions['driver_repository']
     try:
-        driver = repository.update(driver_id, payload)
+        if current_app.config.get('AUTH_REQUIRED'):
+            driver = repository.update(driver_id, payload, g.current_user.id)
+        else:
+            driver = repository.update(driver_id, payload)
     except KeyError:
         return error_response('not_found', 'Driver not found.', status=404)
     except (ValueError, DuplicateDriverError):
         return error_response('duplicate_driver_no', 'Driver ID already exists.', status=409)
+
 
     return jsonify(data=driver), 200
 
@@ -95,7 +103,11 @@ def update_driver(driver_id):
 @drivers_bp.delete('/<driver_id>')
 def delete_driver(driver_id):
     repository = current_app.extensions['driver_repository']
-    driver = repository.delete(driver_id)
+    user = getattr(g, 'current_user', None)
+    if current_app.config.get('AUTH_REQUIRED'):
+        driver = repository.delete(driver_id, getattr(user, 'id', None))
+    else:
+        driver = repository.delete(driver_id)
     if driver is None:
         return error_response('not_found', 'Driver not found.', status=404)
 
@@ -105,7 +117,14 @@ def delete_driver(driver_id):
 @drivers_bp.post('/<driver_id>/restore')
 def restore_driver(driver_id):
     repository = current_app.extensions['driver_repository']
-    driver = repository.restore(driver_id)
+    user = getattr(g, 'current_user', None)
+    try:
+        if current_app.config.get('AUTH_REQUIRED'):
+            driver = repository.restore(driver_id, getattr(user, 'id', None), getattr(user, 'role', None))
+        else:
+            driver = repository.restore(driver_id)
+    except PermissionError:
+        return error_response('forbidden', 'Restore not permitted.', status=403)
     if driver is None:
         return error_response('not_found', 'Driver not found.', status=404)
 

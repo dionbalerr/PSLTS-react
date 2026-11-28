@@ -87,7 +87,7 @@ def db_client():
         connection.execute(text('TRUNCATE TABLE clients, suppliers, delivery_sites, drivers'))
 
     app = create_app(session_factory=session_factory)
-    app.config.update(TESTING=True)
+    app.config.update(TESTING=True, AUTH_REQUIRED=False)
     yield app.test_client()
 
     with engine.begin() as connection:

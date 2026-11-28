@@ -16,5 +16,5 @@ def client():
         {'DRIVER_NO': 'DRV-002', 'NAME': 'Elena Rostova'},
     ])
     app = create_app(repository)
-    app.config.update(TESTING=True)
+    app.config.update(TESTING=True, AUTH_REQUIRED=False)
     return app.test_client()

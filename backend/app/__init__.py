@@ -1,6 +1,7 @@
 from flask import Flask
 
 from app.errors import register_error_handlers
+from auth.routes import auth_bp, protect_api_request
 from app.routes.master_data import create_master_data_blueprint
 from app.routes.drivers import drivers_bp
 from master_data_config import MASTER_DATA_CONFIG
@@ -8,7 +9,12 @@ from master_data_config import MASTER_DATA_CONFIG
 
 def create_app(repository=None, session_factory=None, master_data_repositories=None):
     app = Flask(__name__)
-    app.config.from_mapping(TESTING=False, MASTER_DATA_CONFIG=MASTER_DATA_CONFIG)
+    app.config.from_mapping(
+        TESTING=False,
+        AUTH_REQUIRED=True,
+        SESSION_COOKIE_SECURE=False,
+        MASTER_DATA_CONFIG=MASTER_DATA_CONFIG,
+    )
 
     if repository is None:
         if session_factory is None:
@@ -40,6 +46,9 @@ def create_app(repository=None, session_factory=None, master_data_repositories=N
     app.extensions['master_data_repositories'] = master_data_repositories
     if session_factory is not None:
         app.extensions['driver_session_factory'] = session_factory
+        app.extensions['session_factory'] = session_factory
+    app.before_request(protect_api_request)
+    app.register_blueprint(auth_bp, url_prefix='/api/v1/auth')
     app.register_blueprint(drivers_bp, url_prefix='/api/v1/drivers')
     for resource, url_prefix in {
         'delivery_sites': '/api/v1/delivery-sites',

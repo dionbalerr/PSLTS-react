@@ -1,4 +1,4 @@
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
 from repositories.sqlalchemy_master_data import DuplicateMasterDataError
 from schemas.master_data import validate_master_data
@@ -45,10 +45,14 @@ def create_master_data_blueprint(resource, url_prefix):
         errors = validate_master_data(resource, payload)
         if errors:
             return error_response('validation_error', f"Invalid {current_app.config['MASTER_DATA_CONFIG'][resource]['label']} data.", errors)
+        config = current_app.config['MASTER_DATA_CONFIG'][resource]
         try:
-            record = current_app.extensions['master_data_repositories'][resource].create(payload)
+            repository = current_app.extensions['master_data_repositories'][resource]
+            if current_app.config.get('AUTH_REQUIRED'):
+                record = repository.create(payload, g.current_user.id)
+            else:
+                record = repository.create(payload)
         except (KeyError, DuplicateMasterDataError):
-            config = current_app.config['MASTER_DATA_CONFIG'][resource]
             return error_response(config['duplicate_code'], config['duplicate_message'], status=409)
         return jsonify(data=record), 201
 
@@ -68,7 +72,11 @@ def create_master_data_blueprint(resource, url_prefix):
         if errors:
             return error_response('validation_error', f"Invalid {current_app.config['MASTER_DATA_CONFIG'][resource]['label']} data.", errors)
         try:
-            record = current_app.extensions['master_data_repositories'][resource].update(record_id, payload)
+            repository = current_app.extensions['master_data_repositories'][resource]
+            if current_app.config.get('AUTH_REQUIRED'):
+                record = repository.update(record_id, payload, g.current_user.id)
+            else:
+                record = repository.update(record_id, payload)
         except KeyError:
             return error_response('not_found', f"{current_app.config['MASTER_DATA_CONFIG'][resource]['label'].capitalize()} not found.", status=404)
         except (ValueError, DuplicateMasterDataError):
@@ -78,14 +86,27 @@ def create_master_data_blueprint(resource, url_prefix):
 
     @blueprint.delete('/<record_id>')
     def delete_record(record_id):
-        record = current_app.extensions['master_data_repositories'][resource].delete(record_id)
+        user = getattr(g, 'current_user', None)
+        repository = current_app.extensions['master_data_repositories'][resource]
+        if current_app.config.get('AUTH_REQUIRED'):
+            record = repository.delete(record_id, getattr(user, 'id', None))
+        else:
+            record = repository.delete(record_id)
         if record is None:
             return error_response('not_found', f"{current_app.config['MASTER_DATA_CONFIG'][resource]['label'].capitalize()} not found.", status=404)
         return jsonify(data=record), 200
 
     @blueprint.post('/<record_id>/restore')
     def restore_record(record_id):
-        record = current_app.extensions['master_data_repositories'][resource].restore(record_id)
+        user = getattr(g, 'current_user', None)
+        try:
+            repository = current_app.extensions['master_data_repositories'][resource]
+            if current_app.config.get('AUTH_REQUIRED'):
+                record = repository.restore(record_id, getattr(user, 'id', None), getattr(user, 'role', None))
+            else:
+                record = repository.restore(record_id)
+        except PermissionError:
+            return error_response('forbidden', 'Restore not permitted.', status=403)
         if record is None:
             return error_response('not_found', f"{current_app.config['MASTER_DATA_CONFIG'][resource]['label'].capitalize()} not found.", status=404)
         return jsonify(data=record), 200

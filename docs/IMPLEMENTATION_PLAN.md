@@ -284,17 +284,127 @@ Verification result: `42 passed` backend tests against isolated `pslts_test`; `1
 
 Deliverable: protected multi-user app.
 
+Implementation order: Flask/PostgreSQL security foundation first; React login/session integration second.
+
 Scope:
 
 - email/password login, validation, reset
 - `Admin` and `Editor` roles
-- secure web session
+- server-side web sessions with secure cookies and CSRF protection
 - same-day deleting-user restore
 - post-cutoff admin restore
 - immutable audit records
 - user management
 
-Verify: every protected API route checks identity and role; audit entries match actions.
+Assumptions and decisions:
+
+- Flask owns authentication; Supabase Auth remains deferred.
+- Password hashes use Werkzeug `scrypt`; plaintext passwords never persist.
+- Reset tokens are random, hashed before storage, single-use, and expire after 30 minutes.
+- Reset requests always return the same response for known and unknown emails.
+- Reset requests are rate-limited by email and client IP.
+- Development uses a local reset-token delivery adapter; production email delivery is a later deployment decision.
+- Sessions use a database `user_sessions` table with opaque random tokens; only the token is stored in the `HttpOnly` cookie.
+- Session cookies use `HttpOnly` and `SameSite=Lax`; `Secure=False` for local/test HTTP and `Secure=True` for production HTTPS; session lifetime is 8 hours; logout revokes the session; login rotates the session.
+- CSRF uses a synchronizer token: random token hash stored on the session row, raw token returned by authenticated `GET /api/v1/auth/csrf`, frontend sends it in `X-CSRF-Token`, and Flask compares it to the current session hash using constant-time comparison.
+- CSRF token rotates with login/session rotation; missing or invalid tokens reject state-changing requests with `403`.
+- Anonymous login/reset requests use a short-lived pre-auth double-submit token: anonymous `GET /api/v1/auth/csrf` returns the token and sets a matching non-HttpOnly `preauth_csrf` cookie; login/reset requests require matching cookie and `X-CSRF-Token`; successful login replaces it with the authenticated synchronizer token.
+- Pre-auth cookie uses `Path=/api/v1/auth`, `Max-Age=600`, `SameSite=Lax`, and environment-based `Secure` (`False` local/test HTTP, `True` production HTTPS); each CSRF GET rotates it; successful login clears it; expired/missing cookies reject login/reset.
+- Password policy: 12–128 characters; reject empty/all-whitespace values; preserve entered characters without trimming or case normalization; apply same policy to reset-password.
+- Persist timestamps in UTC; same-day cutoff uses `Asia/Kuala_Lumpur` business date.
+
+Authorization matrix:
+
+| Action | Anonymous | Editor | Admin |
+|---|---:|---:|---:|
+| Login/reset request | yes | yes | yes |
+| Read master data | no | yes | yes |
+| Create/update master data | no | yes | yes |
+| Delete master data | no | yes | yes |
+| Restore own same-day deletion | no | yes | yes |
+| Restore after cutoff or another user deletion | no | no | yes |
+| User management | no | no | yes |
+| Audit read | no | no | yes |
+| Audit write | system only | system only | system only |
+
+Restore rules:
+
+- Delete records `deleted_at` and `deleted_by_user_id`.
+- Restore clears both `deleted_at` and `deleted_by_user_id`.
+- Editor may restore own deletion while current business date equals deletion business date.
+- Admin may restore any eligible deleted record, including post-cutoff records.
+- Restore endpoint checks ownership, role, and cutoff server-side.
+
+Audit design:
+
+- Fields: `id`, `actor_user_id`, `action`, `entity`, `record_id`, `business_id`, `before_data`, `after_data`, `succeeded`, `created_at`.
+- Master-data before/after payloads use explicit field allowlists; user/auth audit events never store `password_hash`, reset tokens, session tokens, CSRF tokens, or other secrets.
+- Record successful and failed authenticated mutations.
+- Add indexes for actor, entity/record, action, and timestamp.
+- No application update/delete route for audit rows.
+- Database trigger rejects audit-row updates and deletes; production migration owner differs from runtime app role, and runtime role has insert/select only on audit rows.
+
+User-management design:
+
+- Admin creates user with normalized lowercase unique email and selected role.
+- New user receives reset/invite flow; no plaintext initial password is stored or returned.
+- Admin can deactivate/reactivate users; deactivation revokes all active sessions.
+- Role changes revoke all active sessions so permissions refresh immediately.
+
+Authentication schema:
+
+- `users`: `id` UUID primary key; `email` varchar(320) not-null; unique index on `lower(email)`; `password_hash` varchar(255) not-null; `must_reset_password` boolean not-null default false; `role` varchar with `Admin`/`Editor` check and `Editor` default; `is_active` boolean not-null default true; UTC `created_at`/`updated_at` with timestamp defaults.
+- `user_sessions`: UUID `id`; `user_id` UUID foreign key with `ON DELETE RESTRICT`; `token_hash` varchar(255) unique/not-null; `csrf_token_hash` varchar(255) not-null; UTC `created_at`/`last_seen_at` defaults; UTC `expires_at` not-null; nullable `revoked_at`; indexes on user, expiry, and active token.
+- `password_reset_tokens`: UUID `id`; `user_id` UUID foreign key with `ON DELETE RESTRICT`; `token_hash` varchar(255) unique/not-null; UTC `created_at` default; UTC `expires_at` not-null; nullable `used_at`; `requested_ip` varchar(45); indexes on user and expiry.
+- `audit_logs`: fields listed above, foreign key to actor where available, indexes listed above, immutable trigger.
+- `audit_logs`: UUID `id` primary key; nullable UUID `actor_user_id` foreign key `ON DELETE SET NULL`; `action` and `entity` varchar not-null, including explicit values for auth/system events; nullable `record_id` UUID and `business_id` varchar; nullable `before_data`/`after_data` JSONB; `succeeded` boolean not-null; nullable redacted `failure_code`; UTC `created_at` default; trigger function rejects update/delete; runtime app role has insert/select only.
+- Master-data `deleted_by_user_id` is nullable UUID with foreign key to `users(id)` and `ON DELETE SET NULL` on all four tables; `deleted_at` remains UTC timestamp; tests verify delete sets both and restore clears both.
+- Migration creates tables/constraints/indexes in dependency order; downgrade removes audit trigger, audit table, reset/session tables, users, and auth foreign keys in reverse order.
+
+First-Admin bootstrap:
+
+- Add `backend/scripts/bootstrap_admin.py` CLI.
+- Command prompts for email and hidden password input; password never appears in command arguments or logs.
+- Command succeeds only when no active Admin exists; subsequent runs refuse without modifying data.
+- Admin-created invite users receive a generated unusable password hash, `must_reset_password=true`, and a reset/invite token; no temporary plaintext password or nullable password hash.
+- `must_reset_password=true` blocks normal sessions and protected routes; reset succeeds only by valid token, then atomically updates `password_hash`, clears `must_reset_password`, marks token used, and revokes prior sessions.
+- Invite delivery adapter receives normalized email plus reset URL containing the raw one-time token; production adapter sends email without exposing token in API responses/logs; local/test adapter writes token only to an in-memory test sink.
+- Creating a new invite invalidates prior outstanding reset tokens for that user.
+- Bootstrap test covers first Admin creation, duplicate refusal, password hash storage, and no plaintext secret persistence.
+
+Files/actions:
+
+- Add `backend/models/user.py`, `backend/models/user_session.py`, `backend/models/password_reset_token.py`, and `backend/models/audit_log.py`.
+- Add `backend/auth/passwords.py`, `backend/auth/sessions.py`, `backend/auth/permissions.py`, and `backend/auth/csrf.py`.
+- Add `backend/schemas/auth.py` and `backend/app/routes/auth.py`.
+- Add `backend/migrations/versions/0003_add_auth_tables.py`.
+- Add `deleted_by_user_id` to master-data models and migration.
+- Add authorization checks to existing CRUD/restore routes.
+- Add `frontend/src/api/authApi.js`, auth context/session state, login/reset views, and protected UI actions.
+- Configure local/test cookie flags separately from production HTTPS settings.
+
+Test plan:
+
+- Login success, wrong password, inactive user, logout, expiry, and session rotation.
+- Cookie flags, CSRF success/failure, session fixation, and revoked-session rejection.
+- CSRF token issuance, session binding, rotation, missing-token rejection, and wrong-session-token rejection.
+- Reset token hashing, expiry, single-use replay rejection, rate limits, and account-enumeration protection.
+- Full authorization matrix, including direct API bypass attempts.
+- Same-day ownership restore and admin post-cutoff restore.
+- Audit before/after data, failed actions, indexes, and database immutability trigger.
+- Audit redaction tests; direct database update/delete failure as runtime app role.
+- Delete sets actor metadata; restore clears actor metadata; ownership/cutoff transitions for every master-data route.
+- Admin invite/create, email normalization, deactivation, reactivation, and role-change session revocation.
+- First-Admin bootstrap command, duplicate refusal, and clean-database startup.
+- Admin-created invite flow, unusable generated hash, required reset, and no plaintext password persistence.
+- Forced-reset access block, atomic reset/token consumption, delivery-adapter contract, and prior-token invalidation.
+- Existing master-data and Drivers tests remain passing.
+
+Verification: run fresh migration against isolated `pslts_test`; run backend security/integration tests; run frontend tests/lint/build; inspect redacted logs for absent passwords/tokens; verify React login flow against Flask API.
+
+Success criteria: every protected API route enforces identity and role; session invalidation works; reset security controls pass; restore cutoff rules pass; audit rows are complete and immutable; browser login and protected CRUD work.
+
+Risks/tradeoffs: custom Flask auth increases security maintenance versus Supabase; local reset delivery is not production email; business timezone must remain confirmed before implementation; server-side sessions add one database table and lookup per request.
 
 ## Phase 8 — Dashboard
 
@@ -416,11 +526,37 @@ Go gate: four entities behave consistently without entity-specific regressions.
 
 ### Phase 7
 
-Action: add login/reset, roles, protected routes, same-day restore, cutoff rules, audit writes, user admin.
+Sequence: implement Flask/PostgreSQL auth foundation first; then connect React login/session UI.
 
-Test: auth success/failure/reset; role matrix; authorization bypass attempts; delete/restore cutoff; audit completeness.
+Files: `backend/models/user.py`, `backend/models/user_session.py`, `backend/models/password_reset_token.py`, `backend/models/audit_log.py`, `backend/auth/`, `backend/schemas/auth.py`, `backend/app/routes/auth.py`, `backend/migrations/versions/0003_add_auth_tables.py`, existing protected routes, `backend/tests/`; then `frontend/src/api/authApi.js`, auth context, login/reset views, and protected actions.
 
-Verify: every protected action is server-enforced; no password/token secrets in logs or client storage; audit matches mutations.
+Action: add users, password hashing, reset tokens, server-side sessions, CSRF checks, roles, protected routes, restore ownership/cutoff, audit writes, and user admin.
+
+Automated tests: login/logout/expiry/rotation; cookie flags; CSRF success/failure; session fixation; disabled sessions; reset expiry/replay/rate limits/enumeration; authorization matrix; restore cutoff; audit completeness and immutability.
+
+Manual verification: optional browser login/logout/reset and Editor/Admin flows after automated checks; no production email delivery in this phase.
+
+Go gate: server rejects unauthorized requests even when UI controls are bypassed; no passwords/tokens in logs or client storage; audit matches mutations; existing CRUD tests remain passing.
+
+KIV / P2 issues:
+1. Pre-auth CSRF expiry currently uses process-local memory; replace with shared storage or signed expiring tokens before multi-worker deployment.
+2. Failed authenticated mutations do not yet create audit records for validation, CSRF, duplicate, and forbidden-restore failures.
+3. Add PostgreSQL auth integration tests for login/session rotation, expiry/revocation, reset replay, CSRF binding, restore authorization, and audit rollback.
+4. Coordinate CSRF token restoration across browser tabs; current session token rotation can invalidate another tab.
+5. Display logout failures in the Topbar; current rejected logout requests have no visible feedback.
+6. Add explicit frontend/backend email-format validation with visible in-page field feedback; current invalid email format has no custom message.
+7. Improve login pending/error feedback: disable or grey out email/password inputs while submitting, retain `Signing in...`, and make failures more visible.
+8. Show password requirement guidance: minimum 12 characters, with visible validation feedback before submission.
+9. Show rate-limit feedback: `Too many attempts. Try again in about 1 minute.` for login throttling.
+10. Add visible invalid-email feedback to the forgot-password form; current browser validation silently blocks submission.
+11. Change the top-right avatar from immediate logout to an account dropdown with `Settings` and `Log out` as the final option.
+12. Add URL-based page routing so Dashboard, Drivers, Delivery Sites, Suppliers, and Clients support refresh, browser navigation, and direct links.
+13. Add GET-request rate limiting or caching only if usage grows; current master-data reads rely on authentication and pagination limits.
+14. Add database-unavailable timeout handling on both sides: PostgreSQL connection/query timeout in Flask and fetch timeout/error feedback in React. Replace delayed `Server returned an invalid response.` with a clear database-unavailable message and retry guidance.
+
+Manual verification status:
+1. User smoke-tested master-data CRUD; behavior appears correct.
+2. User verified logout in one tab invalidates another tab after its next API request.
 
 ### Phase 8
 

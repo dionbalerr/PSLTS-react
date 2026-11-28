@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from auth.audit import write_audit
 
 class DuplicateMasterDataError(Exception):
     pass
@@ -63,11 +65,14 @@ class SqlAlchemyMasterDataRepository:
             ))
             return self._to_dict(record) if record else None
 
-    def create(self, payload):
+    def create(self, payload, actor_user_id=None):
         with self._session_factory() as session:
             record = self._model(**self._to_model_fields(payload))
             session.add(record)
             try:
+                session.flush()
+                record_data = self._to_dict(record)
+                write_audit(session, actor_user_id=actor_user_id, action='create', entity=self._model.__tablename__, record_id=record.id, business_id=record_data[self._config['id_field']], after_data=record_data)
                 session.commit()
             except IntegrityError as error:
                 session.rollback()
@@ -77,14 +82,17 @@ class SqlAlchemyMasterDataRepository:
             session.refresh(record)
             return self._to_dict(record)
 
-    def update(self, record_id, payload):
+    def update(self, record_id, payload, actor_user_id=None):
         with self._session_factory() as session:
             record = session.scalar(select(self._model).where(self._id_column == record_id))
             if record is None or record.deleted:
                 raise KeyError(record_id)
+            before_data = self._to_dict(record)
             for field, value in self._to_model_fields(payload).items():
                 setattr(record, field, value)
             self._touch(record)
+            record_data = self._to_dict(record)
+            write_audit(session, actor_user_id=actor_user_id, action='update', entity=self._model.__tablename__, record_id=record.id, business_id=record_data[self._config['id_field']], before_data=before_data, after_data=record_data)
             try:
                 session.commit()
             except IntegrityError as error:
@@ -95,7 +103,7 @@ class SqlAlchemyMasterDataRepository:
             session.refresh(record)
             return self._to_dict(record)
 
-    def delete(self, record_id):
+    def delete(self, record_id, actor_user_id=None):
         with self._session_factory() as session:
             record = session.scalar(select(self._model).where(
                 self._id_column == record_id,
@@ -103,13 +111,17 @@ class SqlAlchemyMasterDataRepository:
             ))
             if record is None:
                 return None
+            before_data = self._to_dict(record)
             record.deleted = True
             record.deleted_at = datetime.now(timezone.utc)
+            record.deleted_by_user_id = actor_user_id
             self._touch(record)
+            record_data = self._to_dict(record)
+            write_audit(session, actor_user_id=actor_user_id, action='delete', entity=self._model.__tablename__, record_id=record.id, business_id=record_data[self._config['id_field']], before_data=before_data, after_data=record_data)
             session.commit()
             return self._to_dict(record)
 
-    def restore(self, record_id):
+    def restore(self, record_id, actor_user_id=None, actor_role=None):
         with self._session_factory() as session:
             record = session.scalar(select(self._model).where(
                 self._id_column == record_id,
@@ -117,9 +129,15 @@ class SqlAlchemyMasterDataRepository:
             ))
             if record is None:
                 return None
+            if actor_role != 'Admin' and not self._can_restore(record, actor_user_id):
+                raise PermissionError(record_id)
+            before_data = self._to_dict(record)
             record.deleted = False
             record.deleted_at = None
+            record.deleted_by_user_id = None
             self._touch(record)
+            record_data = self._to_dict(record)
+            write_audit(session, actor_user_id=actor_user_id, action='restore', entity=self._model.__tablename__, record_id=record.id, business_id=record_data[self._config['id_field']], before_data=before_data, after_data=record_data)
             session.commit()
             return self._to_dict(record)
 
@@ -155,3 +173,13 @@ class SqlAlchemyMasterDataRepository:
     def _touch(record):
         record.row_version += 1
         record.updated_at = datetime.now(timezone.utc)
+
+    @staticmethod
+    def _can_restore(record, actor_user_id):
+        if actor_user_id is None:
+            return True
+        if record.deleted_by_user_id != actor_user_id or record.deleted_at is None:
+            return False
+        deleted_date = record.deleted_at.astimezone(ZoneInfo('Asia/Kuala_Lumpur')).date()
+        current_date = datetime.now(ZoneInfo('Asia/Kuala_Lumpur')).date()
+        return deleted_date == current_date
