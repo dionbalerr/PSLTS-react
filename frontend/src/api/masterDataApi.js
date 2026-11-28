@@ -1,3 +1,5 @@
+import { getMutationAuthHeaders } from './authApi'
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api'
 
 const RESOURCE_PATHS = {
@@ -31,8 +33,10 @@ export class ApiError extends Error
 async function request(path, options = {})
 {
   const response = await fetch(`${API_BASE_URL}${path}`, {
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      ...(options.method && options.method !== 'GET' ? getMutationAuthHeaders() : {}),
       ...options.headers,
     },
     ...options,
@@ -57,6 +61,10 @@ async function request(path, options = {})
   }
   if (!response.ok)
   {
+    if (response.status === 401 && typeof window !== 'undefined')
+    {
+      window.dispatchEvent(new Event('auth:expired'))
+    }
     throw new ApiError(response, payload)
   }
   return payload

@@ -1,4 +1,4 @@
-function Topbar({ search, onSearchChange })
+function Topbar({ search, onSearchChange, onLogout })
 {
   return (
     <header className="topbar">
@@ -14,7 +14,7 @@ function Topbar({ search, onSearchChange })
       </label>
       <div className="topbar-actions">
         <button className="icon-button" type="button" aria-label="Notifications">♧</button>
-        <div className="avatar">DB</div>
+        <button className="avatar" type="button" onClick={onLogout} title="Sign out">DB</button>
       </div>
     </header>
   )

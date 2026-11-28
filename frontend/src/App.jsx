@@ -7,6 +7,9 @@ import MetricCard from './components/MetricCard'
 import PlaceholderPage from './components/PlaceholderPage'
 import RecentEntries from './components/RecentEntries'
 import './App.css'
+import LoginPage from './auth/LoginPage'
+import PasswordResetPage from './auth/PasswordResetPage'
+import { useAuth } from './auth/AuthContext'
 
 const metrics = [
   { label: 'DRIVERS', value: '128', note: '+4 this month', icon: '♙', tone: 'blue' },
@@ -42,7 +45,21 @@ function DashboardPage()
 
 function App()
 {
+  const { loading, user, signOut } = useAuth()
   const [activePage, setActivePage] = useState('Dashboard')
+
+  if (loading)
+  {
+    return <main className="auth-page"><p>Loading session...</p></main>
+  }
+  if (window.location.pathname === '/forgot-password' || window.location.pathname === '/reset-password')
+  {
+    return <PasswordResetPage />
+  }
+  if (!user)
+  {
+    return <LoginPage />
+  }
 
   function renderPage()
   {
@@ -70,7 +87,7 @@ function App()
   }
 
   return (
-    <AppLayout activePage={activePage} onNavigate={setActivePage}>
+    <AppLayout activePage={activePage} onNavigate={setActivePage} onLogout={signOut}>
       {renderPage()}
     </AppLayout>
   )
