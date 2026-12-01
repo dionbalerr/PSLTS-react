@@ -86,7 +86,7 @@ function MasterDataDrawer({ config, error, record, onClose, onSave, saving })
           </div>
           <button className="icon-button" disabled={saving} onClick={handleClose} type="button" aria-label="Close">×</button>
         </div>
-        <form className="data-form" onSubmit={handleSubmit}>
+        <form className={saving ? 'data-form is-saving' : 'data-form'} onSubmit={handleSubmit} aria-busy={saving}>
           {error && <div className="form-error-summary" role="alert">{error.message}</div>}
           {config.columns.map((field) => (
             <label className="form-field" key={field.key}>
@@ -97,7 +97,7 @@ function MasterDataDrawer({ config, error, record, onClose, onSave, saving })
           ))}
           <div className="drawer-actions">
             <button className="filter-button" disabled={saving} onClick={onClose} type="button">Cancel</button>
-            <button className="primary-button" disabled={saving} type="submit">{saving ? 'Saving...' : 'Save'}</button>
+            <button className="primary-button" disabled={saving} type="submit">Save</button>
           </div>
         </form>
       </aside>

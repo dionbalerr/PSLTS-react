@@ -172,7 +172,8 @@ test('saving disables drawer close until request finishes', async () =>
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Busy Driver' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
+    expect(screen.getByRole('dialog').querySelector('form')).toHaveAttribute('aria-busy', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(screen.getByText('Add driver')).toBeInTheDocument()
 

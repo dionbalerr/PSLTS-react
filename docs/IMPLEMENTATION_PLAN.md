@@ -415,7 +415,7 @@ Initial scope:
 - counts by entity
 - recently added entries
 - recent changes
-- basic data-health indicators
+- loading, empty, error, and refresh states
 
 Verify: dashboard reads real API data; no realtime dependency.
 
@@ -560,9 +560,9 @@ Manual verification status:
 
 ### Phase 8
 
-Action: add dashboard API queries and React widgets for counts, recent entries, changes, and data health.
+Action: add dashboard API queries and React widgets for counts, recent entries, and Admin-only recent changes.
 
-Test: query correctness with seeded fixtures; empty/error states; permission visibility; load/performance sanity check.
+Test: query correctness with seeded fixtures; empty/error states; permission visibility; refresh recovery; load/performance sanity check.
 
 Verify: metrics match database facts; manual refresh works; no realtime dependency.
 
@@ -675,11 +675,11 @@ Each phase follows: action → automated test → manual verification → go/sto
 ### Phase 8 — Runbook
 
 - Files: dashboard query/service routes, dashboard React feature, fixtures.
-- Action: add counts, recent entries, recent changes, data-health queries.
+- Action: add counts, recent entries, and Admin-only recent changes.
 - Commands: backend tests, frontend tests, production build.
-- Automated tests: count correctness, date ordering, role visibility, empty/error states.
-- Manual verification: compare dashboard totals with tables; manual refresh; slow query behavior.
-- Go gate: metrics match database facts; realtime not required.
+- Automated tests: count correctness, date ordering, role visibility, empty/error states, and refresh recovery.
+- Manual verification: compare dashboard totals with tables; verify Admin/Editor recent-change visibility; manual refresh; slow query behavior.
+- Go gate: metrics match database facts; recent changes never expose raw audit data; realtime not required.
 
 ### Phase 9 — Runbook
 

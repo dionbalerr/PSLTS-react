@@ -1,25 +1,101 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AppLayout from './layouts/AppLayout'
 import DriversPage from './components/DriversPage'
-import HealthPanel from './components/HealthPanel'
 import MasterDataPage from './components/master-data/MasterDataPage'
 import MetricCard from './components/MetricCard'
 import PlaceholderPage from './components/PlaceholderPage'
 import RecentEntries from './components/RecentEntries'
+import { getDashboard } from './api/dashboardApi'
 import './App.css'
 import LoginPage from './auth/LoginPage'
 import PasswordResetPage from './auth/PasswordResetPage'
 import { useAuth } from './auth/AuthContext'
 
-const metrics = [
-  { label: 'DRIVERS', value: '128', note: '+4 this month', icon: '♙', tone: 'blue' },
-  { label: 'DELIVERY SITES', value: '64', note: '+2 this month', icon: '⌖', tone: 'purple' },
-  { label: 'SUPPLIERS', value: '42', note: 'All records healthy', icon: '▤', tone: 'green' },
-  { label: 'CLIENTS', value: '86', note: '+6 this month', icon: '♧', tone: 'orange' },
+const metricConfig = [
+  { key: 'drivers', label: 'DRIVERS', icon: '♙', tone: 'blue' },
+  { key: 'delivery_sites', label: 'DELIVERY SITES', icon: '⌖', tone: 'purple' },
+  { key: 'suppliers', label: 'SUPPLIERS', icon: '▤', tone: 'green' },
+  { key: 'clients', label: 'CLIENTS', icon: '♧', tone: 'orange' },
 ]
 
 function DashboardPage()
 {
+  const [dashboard, setDashboard] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState('')
+  const dashboardRef = useRef(null)
+  const controllerRef = useRef(null)
+  const requestIdRef = useRef(0)
+
+  async function loadDashboard()
+  {
+    controllerRef.current?.abort()
+    const requestId = requestIdRef.current + 1
+    requestIdRef.current = requestId
+    const controller = new AbortController()
+    controllerRef.current = controller
+    setRefreshing(true)
+    try
+    {
+      const response = await getDashboard({ signal: controller.signal })
+      if (requestId === requestIdRef.current)
+      {
+        dashboardRef.current = response.data
+        setDashboard(response.data)
+        setError('')
+      }
+    }
+    catch (requestError)
+    {
+      if (requestId === requestIdRef.current && requestError.name !== 'AbortError')
+      {
+        if (requestError.status === 401 || requestError.status === 403)
+        {
+          dashboardRef.current = null
+          setDashboard(null)
+          setError('Dashboard access is unavailable. Please sign in again.')
+        }
+        else
+        {
+          setError(dashboardRef.current ? 'Could not refresh Dashboard. Showing last loaded data. Try again.' : 'Could not load Dashboard. Try again.')
+        }
+      }
+    }
+    finally
+    {
+      if (requestId === requestIdRef.current)
+      {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    }
+  }
+
+  useEffect(() =>
+  {
+    let disposed = false
+    Promise.resolve().then(() =>
+    {
+      if (!disposed)
+      {
+        loadDashboard()
+      }
+    })
+
+    return () =>
+    {
+      disposed = true
+      controllerRef.current?.abort()
+    }
+  }, [])
+
+  const metrics = metricConfig.map((metric) => ({
+    ...metric,
+    value: dashboard?.counts?.[metric.key] ?? '—',
+    note: 'Current records',
+  }))
+
   return (
     <>
       <div className="page-heading">
@@ -28,17 +104,24 @@ function DashboardPage()
           <h1>Dashboard</h1>
           <p className="subtitle">Maintain clean, reliable logistics master data.</p>
         </div>
-        <button className="filter-button refresh-button" type="button">↻ Refresh</button>
+        <button className="filter-button refresh-button dashboard-refresh" type="button" onClick={loadDashboard} disabled={refreshing} aria-busy={refreshing}>
+          <span className={refreshing ? 'dashboard-refresh-icon spinning' : 'dashboard-refresh-icon'} aria-hidden="true">↻</span>
+          <span>Refresh</span>
+        </button>
       </div>
 
-      <section className="metric-grid" aria-label="Master data totals">
-        {metrics.map((metric) => <MetricCard key={metric.label} {...metric} />)}
-      </section>
+      {dashboard && (
+        <section className="metric-grid" aria-label="Master data totals">
+          {metrics.map((metric) => <MetricCard key={metric.label} {...metric} />)}
+        </section>
+      )}
 
-      <section className="dashboard-grid">
-        <RecentEntries />
-        <HealthPanel />
-      </section>
+      {error ? <div className="request-error" role="alert">{error}</div> : null}
+      {(loading || dashboard) && (
+        <section className="dashboard-grid">
+          {loading ? <div className="panel table-empty">Loading dashboard...</div> : <RecentEntries entries={dashboard.recent_entries} changes={dashboard.recent_changes} />}
+        </section>
+      )}
     </>
   )
 }

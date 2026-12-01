@@ -1,4 +1,4 @@
-import { getMutationAuthHeaders } from './authApi'
+import { getCsrfToken, getMutationAuthHeaders } from './authApi'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api'
 
@@ -30,17 +30,38 @@ export class ApiError extends Error
 }
 
 
-async function request(path, options = {})
+async function request(path, options = {}, csrfRetried = false)
 {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.method && options.method !== 'GET' ? getMutationAuthHeaders() : {}),
-      ...options.headers,
-    },
-    ...options,
-  })
+  let response
+  const sentCsrfToken = options.method && options.method !== 'GET'
+    ? getMutationAuthHeaders()['X-CSRF-Token']
+    : undefined
+  try
+  {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.method && options.method !== 'GET' ? getMutationAuthHeaders() : {}),
+        ...options.headers,
+      },
+      ...options,
+    })
+  }
+  catch (error)
+  {
+    if (error.name === 'AbortError')
+    {
+      throw error
+    }
+    throw new ApiError({ status: 0 }, {
+      error: { code: 'network_error', message: 'An error occurred. Please try again later.' },
+    })
+  }
+  if (response.status === 401 && typeof window !== 'undefined')
+  {
+    window.dispatchEvent(new Event('auth:expired'))
+  }
   let payload = {}
   try
   {
@@ -55,15 +76,19 @@ async function request(path, options = {})
     throw new ApiError(response, {
       error: {
         code: 'invalid_response',
-        message: 'Server returned an invalid response.',
+        message: 'An error occurred. Please try again later.',
       },
     })
   }
   if (!response.ok)
   {
-    if (response.status === 401 && typeof window !== 'undefined')
+    if (response.status === 403 && payload?.error?.code === 'csrf_failed' && options.method && !csrfRetried)
     {
-      window.dispatchEvent(new Event('auth:expired'))
+      if (sentCsrfToken === getMutationAuthHeaders()['X-CSRF-Token'])
+      {
+        await getCsrfToken()
+      }
+      return request(path, options, true)
     }
     throw new ApiError(response, payload)
   }

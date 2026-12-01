@@ -251,3 +251,29 @@ def test_db_mutations_update_version_and_timestamps(db_client):
     assert updated[0] == 3
     assert updated[2] >= updated[1]
     assert updated[3] is not None
+
+
+@pytest.mark.db
+def test_db_dashboard_counts_and_recent_entries(db_client):
+    db_client.post('/api/v1/drivers', json={'DRIVER_NO': 'DB-DASH-001', 'NAME': 'Dashboard Driver'})
+    db_client.patch('/api/v1/drivers/DB-DASH-001', json={'NAME': 'Updated Driver'})
+    db_client.post('/api/v1/delivery-sites', json={'SITE_NO': 'DB-DASH-SITE-001', 'ORIGINATE': 'A', 'DESTINATE': 'B'})
+    db_client.post('/api/v1/suppliers', json={'SUPPLIER_NO': 'DB-DASH-SUP-001', 'NAME': 'Dashboard Supplier'})
+    db_client.post('/api/v1/clients', json={'CLIENT_NO': 'DB-DASH-CLI-001', 'NAME_CO': 'Dashboard Client'})
+
+    response = db_client.get('/api/v1/dashboard')
+
+    assert response.status_code == 200
+    assert response.json['data']['counts'] == {
+        'drivers': 1,
+        'delivery_sites': 1,
+        'suppliers': 1,
+        'clients': 1,
+    }
+    assert {entry['business_id'] for entry in response.json['data']['recent_entries']} == {
+        'DB-DASH-001',
+        'DB-DASH-SITE-001',
+        'DB-DASH-SUP-001',
+        'DB-DASH-CLI-001',
+    }
+    assert response.json['data']['recent_changes'] == {'status': 'unavailable', 'items': []}
